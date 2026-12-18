@@ -168,18 +168,20 @@ export function buildRepEventPayload(rep: RepRecord) {
     eventType: rep.valid ? ("VALID_REP" as const) : ("INVALID_REP" as const),
     repIndex: rep.attempt,
     ...(rep.valid ? {} : { errorCode: "shallow_depth" }),
-    startMs: Math.round(rep.timeSeconds * 1000),
+    startMs: Math.max(0, Math.round(rep.timeSeconds * 1000)),
     confidence: rep.probability,
     details: { minAngle: rep.minAngle, set: rep.set },
   };
 }
+
+export type RepEventPayload = ReturnType<typeof buildRepEventPayload>;
 
 export type RepEventPoster = (
   endpoint: string,
   options: {
     method: "POST";
     token: string | null;
-    body: ReturnType<typeof buildRepEventPayload>;
+    body: { events: RepEventPayload[] };
   },
 ) => Promise<unknown>;
 
@@ -200,16 +202,16 @@ export async function syncSessionRepEvents(options: {
   }
 
   const pending = reps.filter((rep) => !sentSet.has(rep.attempt));
-  await Promise.all(
-    pending.map(async (rep) => {
-      await postEvent(`/sessions/${sessionId}/events`, {
-        method: "POST",
-        token,
-        body: buildRepEventPayload(rep),
-      });
-      sentSet.add(rep.attempt);
-    }),
-  );
+  if (pending.length === 0) return;
+
+  await postEvent(`/sessions/${sessionId}/events`, {
+    method: "POST",
+    token,
+    body: { events: pending.map(buildRepEventPayload) },
+  });
+  for (const rep of pending) {
+    sentSet.add(rep.attempt);
+  }
 }
 
 export type SessionAbandonPoster = (

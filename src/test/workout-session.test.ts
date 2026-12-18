@@ -115,11 +115,10 @@ describe("session rep events sync", () => {
     { valid: false, minAngle: 102, probability: 0.88, timeSeconds: 7.25, set: 1, attempt: 2, exercise: "Push-up" },
   ];
 
-  it("posts VALID_REP and INVALID_REP payloads and avoids duplicates on retry", async () => {
+  it("posts batched events payload, retries failed batches, and avoids duplicates once sent", async () => {
     const sentBySession = new Map<string, Set<number>>();
     const postEvent = vi
       .fn()
-      .mockResolvedValueOnce({ status: "success" })
       .mockRejectedValueOnce(new Error("network glitch"))
       .mockResolvedValueOnce({ status: "success" });
 
@@ -133,16 +132,38 @@ describe("session rep events sync", () => {
       }),
     ).rejects.toThrow("network glitch");
 
+    expect(postEvent).toHaveBeenCalledTimes(1);
+
+    await syncSessionRepEvents({
+      sessionId: "sess-1",
+      reps,
+      sentBySession,
+      token: "token-1",
+      postEvent,
+    });
+
     expect(postEvent).toHaveBeenCalledTimes(2);
-    expect(postEvent).toHaveBeenNthCalledWith(1, "/sessions/sess-1/events", {
+    expect(postEvent).toHaveBeenNthCalledWith(2, "/sessions/sess-1/events", {
       method: "POST",
       token: "token-1",
       body: {
-        eventType: "VALID_REP",
-        repIndex: 1,
-        startMs: 3400,
-        confidence: 0.12,
-        details: { minAngle: 75, set: 1 },
+        events: [
+          {
+            eventType: "VALID_REP",
+            repIndex: 1,
+            startMs: 3400,
+            confidence: 0.12,
+            details: { minAngle: 75, set: 1 },
+          },
+          {
+            eventType: "INVALID_REP",
+            repIndex: 2,
+            errorCode: "shallow_depth",
+            startMs: 7250,
+            confidence: 0.88,
+            details: { minAngle: 102, set: 1 },
+          },
+        ],
       },
     });
 
@@ -154,19 +175,22 @@ describe("session rep events sync", () => {
       postEvent,
     });
 
-    expect(postEvent).toHaveBeenCalledTimes(3);
-    expect(postEvent).toHaveBeenNthCalledWith(3, "/sessions/sess-1/events", {
-      method: "POST",
+    expect(postEvent).toHaveBeenCalledTimes(2);
+  });
+
+  it("skips posting when there are no reps", async () => {
+    const sentBySession = new Map<string, Set<number>>();
+    const postEvent = vi.fn();
+
+    await syncSessionRepEvents({
+      sessionId: "sess-1",
+      reps: [],
+      sentBySession,
       token: "token-1",
-      body: {
-        eventType: "INVALID_REP",
-        repIndex: 2,
-        errorCode: "shallow_depth",
-        startMs: 7250,
-        confidence: 0.88,
-        details: { minAngle: 102, set: 1 },
-      },
+      postEvent,
     });
+
+    expect(postEvent).not.toHaveBeenCalled();
   });
 });
 
