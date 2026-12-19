@@ -6,8 +6,8 @@ export type CameraStatus = {
   error: string;
   calibration: Selection | null;
   angle: number | null;
-  torsoAngle: number | null;
   hip: HipGuidance;
+  boundary: number | null;
   feedback: string;
 };
 export const initialCameraStatus = (): CameraStatus => ({
@@ -15,7 +15,7 @@ export const initialCameraStatus = (): CameraStatus => ({
   error: "",
   calibration: null,
   angle: null,
-  torsoAngle: null,
   hip: { angle: null, offset: null, status: "unavailable" },
+  boundary: null,
   feedback: "Menyiapkan kamera dan model…",
 });

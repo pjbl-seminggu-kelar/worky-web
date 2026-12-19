@@ -1,6 +1,6 @@
 import type { PoseLandmarker } from "@mediapipe/tasks-vision";
-import { ArmSelector, elbowAngle, torsoAngle, type Point } from "./pose";
-import { StatefulRepCounterV2, type RepEventV2 } from "./streaming-fsm-v2";
+import { ArmSelector, elbowAngle, type Point } from "./pose";
+import { StatefulRepCounter, type RepEvent } from "./streaming-fsm";
 import { loadDepthModel, type DepthModel, type Prediction } from "./model";
 import { hipGeometry, StableHipGuidance } from "./guidance";
 import { drawBody } from "./drawing";
@@ -9,11 +9,10 @@ import { initialCameraStatus, type CameraStatus } from "./status";
 export type CameraOptions = {
   video: HTMLVideoElement;
   canvas: HTMLCanvasElement;
-  facingMode?: "user" | "environment";
   counting: () => boolean;
   skeleton: () => boolean;
   publish: (status: CameraStatus) => void;
-  onRep: (event: RepEventV2, prediction: Prediction) => void;
+  onRep: (event: RepEvent, prediction: Prediction) => void;
   onPartial: () => void;
 };
 export function createPushupCamera(options: CameraOptions) {
@@ -26,7 +25,7 @@ export function createPushupCamera(options: CameraOptions) {
     pose: PoseLandmarker | null = null,
     model: DepthModel | null = null;
   const selector = new ArmSelector(),
-    counter = new StatefulRepCounterV2(),
+    counter = new StatefulRepCounter(),
     hipFilter = new StableHipGuidance();
   let calibrationRequested = false,
     wasCounting = false,
@@ -87,7 +86,6 @@ export function createPushupCamera(options: CameraOptions) {
       phase: "error",
       error: error instanceof Error ? error.message : "Kamera gagal dimulai. Coba lagi.",
       angle: null,
-      torsoAngle: null,
       feedback: "Deteksi berhenti.",
     });
     close();
@@ -101,22 +99,7 @@ export function createPushupCamera(options: CameraOptions) {
     publish({
       calibration: selector.state,
       angle: null,
-      torsoAngle: null,
       feedback: "Kalibrasi… tahan posisi menyamping.",
-    });
-  }
-  function cancelCalibration() {
-    if (closed || status.phase !== "ready") return;
-    resetMovement();
-    selector.reset();
-    hipFilter.reset();
-    calibrationRequested = false;
-    publish({
-      calibration: null,
-      angle: null,
-      torsoAngle: null,
-      hip: { angle: null, offset: null, status: "unavailable" },
-      feedback: "Kalibrasi sisi terlebih dahulu. Tekan Kalibrasi sisi, lalu mundur menyamping.",
     });
   }
   async function loop() {
@@ -140,7 +123,6 @@ export function createPushupCamera(options: CameraOptions) {
         const selection = calibrationRequested ? selector.update(now, points) : null;
         const side = selection?.phase === "locked" ? selection.side : null;
         const angle = side ? elbowAngle(points, side, width, height) : null;
-        const torso = side ? torsoAngle(points, side, width, height) : null;
         const hip = side
           ? hipFilter.update(now, hipGeometry(points, side, width, height))
           : { angle: null, offset: null, status: "unavailable" as const };
@@ -149,8 +131,7 @@ export function createPushupCamera(options: CameraOptions) {
           resetMovement();
           wasCounting = counting;
         }
-        let feedback =
-          "Kalibrasi sisi terlebih dahulu. Tekan Kalibrasi sisi, lalu mundur menyamping.";
+        let feedback = "Posisikan tubuh menyamping, lalu tekan Kalibrasi tangan.";
         tone = "#e2e8f0";
         if (selection?.phase === "failed") feedback = selection.reason;
         else if (selection?.phase === "calibrating")
@@ -158,40 +139,22 @@ export function createPushupCamera(options: CameraOptions) {
         else if (side && angle === null)
           feedback =
             "Lengan tidak terlihat jelas. Pastikan bahu, siku, dan pergelangan masuk kamera.";
-        else if (side && torso === null)
-          feedback =
-            "Pinggul dan bahu belum terlihat jelas. Pastikan seluruh torso masuk kamera.";
         else if (side)
           feedback = counting
             ? "Tekuk siku dan turunkan tubuh."
-            : "Lengan dan torso siap. Bersiap di posisi atas.";
+            : "Lengan siap. Bersiap di posisi atas.";
         if (counting) {
-          const events = counter.update(now / 1000, angle, torso);
+          const events = counter.update(now / 1000, angle);
           for (const event of events) {
             if (event.status !== "completed") {
               options.onPartial();
-              continue;
-            }
-            if (
-              event.delta_torso_angle === null ||
-              event.delta_torso_angle === undefined ||
-              !Number.isFinite(event.delta_torso_angle)
-            ) {
-              options.onPartial();
-              resultMessage = "Sudut torso/pinggul hilang saat repetisi.";
-              resultUntil = performance.now() + 1600;
               continue;
             }
             const predictionEpoch = epoch;
             processing = true;
             let prediction: Prediction;
             try {
-              prediction = await model!.predict({
-                minElbowAngle: event.min_angle,
-                maxElbowAngle: event.top_angle,
-                elbowRom: event.rom ?? event.top_angle - event.min_angle,
-                deltaTorsoAngle: event.delta_torso_angle,
-              });
+              prediction = await model!.predict(event.min_angle);
             } catch (error) {
               if (!closed && predictionEpoch === epoch) options.onPartial();
               throw error;
@@ -211,12 +174,12 @@ export function createPushupCamera(options: CameraOptions) {
             }
             options.onRep(event, prediction);
             resultMessage = prediction.valid
-              ? "Repetisi valid. Kedalaman dan torso baik."
+              ? "Repetisi valid. Kedalaman cukup."
               : "Kurang turun. Coba lebih dalam.";
             resultUntil = performance.now() + 1600;
           }
           if (angle !== null && counter.rep) {
-            const deepEnough = counter.rep.min_angle < 78;
+            const deepEnough = counter.rep.min_angle < model!.boundary;
             feedback = deepEnough
               ? "Kedalaman cukup. Dorong kembali ke atas."
               : "Turunkan sedikit lagi.";
@@ -233,8 +196,8 @@ export function createPushupCamera(options: CameraOptions) {
           error: "",
           calibration: selection,
           angle,
-          torsoAngle: torso,
           hip,
+          boundary: model!.boundary,
           feedback,
         };
         redraw();
@@ -255,11 +218,7 @@ export function createPushupCamera(options: CameraOptions) {
           "Kamera memerlukan HTTPS atau localhost dan browser yang mendukung kamera.",
         );
       stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: options.facingMode ?? "user" },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-        },
+        video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } },
         audio: false,
       });
       if (closed) {
@@ -324,7 +283,8 @@ export function createPushupCamera(options: CameraOptions) {
       lastFrame = performance.now();
       publish({
         phase: "ready",
-        feedback: "Kalibrasi sisi terlebih dahulu. Tekan Kalibrasi sisi, lalu mundur menyamping.",
+        boundary: model!.boundary,
+        feedback: "Posisikan tubuh menyamping, lalu tekan Kalibrasi tangan.",
       });
       watchdog = window.setInterval(() => {
         if (performance.now() - lastFrame > 750 || document.hidden) {
@@ -334,7 +294,6 @@ export function createPushupCamera(options: CameraOptions) {
           redraw();
           publish({
             angle: null,
-            torsoAngle: null,
             hip: { angle: null, offset: null, status: "unavailable" },
             feedback: "Tracking terhenti. Pastikan kamera tetap aktif.",
           });
@@ -349,5 +308,5 @@ export function createPushupCamera(options: CameraOptions) {
       else fail(error);
     }
   }
-  return { start, calibrate, cancelCalibration, resetMovement, close, redraw };
+  return { start, calibrate, resetMovement, close, redraw };
 }

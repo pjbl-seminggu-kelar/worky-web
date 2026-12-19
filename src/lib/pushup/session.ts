@@ -4,9 +4,6 @@ import type { WorkoutPlanItem } from "../workouts";
 export type RepRecord = {
   valid: boolean;
   minAngle: number;
-  maxAngle?: number;
-  elbowRom?: number;
-  deltaTorsoAngle?: number;
   probability: number;
   timeSeconds: number;
   set: number;
@@ -61,16 +58,7 @@ export function pushupSupported(item: WorkoutPlanItem | undefined) {
 }
 export type WorkoutAction =
   | { type: "start" }
-  | {
-      type: "rep";
-      valid: boolean;
-      minAngle: number;
-      maxAngle?: number;
-      elbowRom?: number;
-      deltaTorsoAngle?: number;
-      probability: number;
-      timeSeconds: number;
-    }
+  | { type: "rep"; valid: boolean; minAngle: number; probability: number; timeSeconds: number }
   | { type: "unassessed" }
   | { type: "active-time"; seconds: number }
   | { type: "tick"; seconds: number }
@@ -182,13 +170,7 @@ export function buildRepEventPayload(rep: RepRecord) {
     ...(rep.valid ? {} : { errorCode: "shallow_depth" }),
     startMs: Math.max(0, Math.round(rep.timeSeconds * 1000)),
     confidence: rep.probability,
-    details: {
-      minAngle: rep.minAngle,
-      set: rep.set,
-      ...(rep.maxAngle !== undefined ? { maxAngle: rep.maxAngle } : {}),
-      ...(rep.elbowRom !== undefined ? { elbowRom: rep.elbowRom } : {}),
-      ...(rep.deltaTorsoAngle !== undefined ? { deltaTorsoAngle: rep.deltaTorsoAngle } : {}),
-    },
+    details: { minAngle: rep.minAngle, set: rep.set },
   };
 }
 

@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   abandonWorkoutSession,
-  buildRepEventPayload,
   initialWorkoutState,
   reduceWorkout,
   syncSessionRepEvents,
@@ -192,28 +191,6 @@ describe("session rep events sync", () => {
     });
 
     expect(postEvent).not.toHaveBeenCalled();
-  });
-
-  it("includes v2 multi-feature details when provided", () => {
-    const payload = buildRepEventPayload({
-      valid: true,
-      minAngle: 68,
-      maxAngle: 168,
-      elbowRom: 100,
-      deltaTorsoAngle: 7,
-      probability: 0.03,
-      timeSeconds: 4.5,
-      set: 1,
-      attempt: 1,
-      exercise: "Push-up",
-    });
-    expect(payload.details).toEqual({
-      minAngle: 68,
-      set: 1,
-      maxAngle: 168,
-      elbowRom: 100,
-      deltaTorsoAngle: 7,
-    });
   });
 });
 

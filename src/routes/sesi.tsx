@@ -1,15 +1,6 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  AlertTriangle,
-  CameraOff,
-  Check,
-  ChevronRight,
-  SwitchCamera,
-  Volume2,
-  VolumeX,
-  X,
-} from "lucide-react";
+import { AlertTriangle, CameraOff, ChevronRight, X } from "lucide-react";
 import { apiFetch, ApiError } from "@/lib/api";
 import { AUTH_TOKEN_KEY } from "@/lib/auth";
 import {
@@ -31,21 +22,6 @@ import {
   type WorkoutAction,
 } from "@/lib/pushup/session";
 import { MODEL_VERSION } from "@/lib/pushup/model";
-import {
-  AUTO_CALIBRATION_RETRY_MS,
-  CALIBRATE_COUNTDOWN_SECONDS,
-  PREP_STABLE_MS,
-  START_COUNTDOWN_SECONDS,
-  evaluateReadiness,
-  type PrepPhase,
-} from "@/lib/pushup/prep";
-import {
-  playCountdownTick,
-  playReadyStart,
-  playRepInvalid,
-  playRepValid,
-  unlockAudio,
-} from "@/lib/pushup/audio";
 import { usePushupCamera } from "@/hooks/use-pushup-camera";
 
 type SessionSearch = {
@@ -119,15 +95,6 @@ function Session() {
   const lastCompletedSessionIdRef = useRef("");
   const mounted = useRef(true);
   const startedAt = useRef<number | null>(null);
-  const [facingMode, setFacingMode] = useState<"user" | "environment">("user");
-  const [soundOn, setSoundOn] = useState(true);
-  const soundOnRef = useRef(true);
-  soundOnRef.current = soundOn;
-  const [prepPhase, setPrepPhase] = useState<PrepPhase>("idle");
-  const [prepCountdown, setPrepCountdown] = useState(CALIBRATE_COUNTDOWN_SECONDS);
-  const readySinceRef = useRef<number | null>(null);
-  const autoStartTriggeredRef = useRef(false);
-  const prevWorkoutPhaseRef = useRef(state.phase);
   const send = useCallback((action: WorkoutAction) => {
     const next = reduceWorkout(stateRef.current, action, itemsRef.current);
     stateRef.current = next;
@@ -261,26 +228,16 @@ function Session() {
   const camera = usePushupCamera({
     enabled: ready && supported && state.phase !== "finished",
     exerciseKey: current?.id ?? "",
-    facingMode,
     video,
     canvas,
     counting: () => stateRef.current.phase === "work" && !startPending.current && !document.hidden,
-    onRep: (_event, prediction) => {
-      if (soundOnRef.current) {
-        if (prediction.valid) playRepValid();
-        else playRepInvalid();
-      }
+    onRep: (event, prediction) =>
       send({
         type: "rep",
-        valid: prediction.valid,
-        probability: prediction.probability,
-        minAngle: prediction.features.minElbowAngle,
-        maxAngle: prediction.features.maxElbowAngle,
-        elbowRom: prediction.features.elbowRom,
-        deltaTorsoAngle: prediction.features.deltaTorsoAngle,
+        ...prediction,
+        minAngle: event.min_angle,
         timeSeconds: startedAt.current === null ? 0 : (Date.now() - startedAt.current) / 1000,
-      });
-    },
+      }),
     onPartial: () => send({ type: "unassessed" }),
   });
   const statusRef = useRef(camera.status);
@@ -288,6 +245,7 @@ function Session() {
     statusRef.current = camera.status;
   }, [camera.status]);
   const calibrated = camera.status.calibration?.phase === "locked";
+  const tracking = camera.status.phase === "ready" && calibrated && camera.status.angle !== null;
   useEffect(() => {
     if (!ready || !hasWorkout) return;
     const previousOverflow = document.body.style.overflow;
@@ -303,31 +261,7 @@ function Session() {
     setSaveError("");
     saveFlight.current = null;
     exerciseRepOffsetRef.current = stateRef.current.reps.length;
-    setPrepPhase("idle");
-    setPrepCountdown(CALIBRATE_COUNTDOWN_SECONDS);
-    readySinceRef.current = null;
-    autoStartTriggeredRef.current = false;
   }, [state.index]);
-
-  useEffect(() => {
-    if (prevWorkoutPhaseRef.current === "set-rest" && state.phase === "work" && soundOnRef.current) {
-      playReadyStart();
-    }
-    prevWorkoutPhaseRef.current = state.phase;
-    if (state.phase !== "setup") {
-      setPrepPhase("idle");
-      readySinceRef.current = null;
-      autoStartTriggeredRef.current = false;
-    }
-  }, [state.phase]);
-
-  useEffect(() => {
-    if (camera.status.phase === "error") {
-      setPrepPhase("idle");
-      readySinceRef.current = null;
-      autoStartTriggeredRef.current = false;
-    }
-  }, [camera.status.phase]);
 
   useEffect(() => {
     if (!ready || !items.length) return;
@@ -345,8 +279,7 @@ function Session() {
         !document.hidden &&
         status.phase === "ready" &&
         status.calibration?.phase === "locked" &&
-        status.angle !== null &&
-        status.torsoAngle !== null
+        status.angle !== null
       )
         send({ type: "active-time", seconds });
     }, 250);
@@ -451,13 +384,7 @@ function Session() {
   }
 
   async function startSet() {
-    const liveStatus = statusRef.current;
-    const liveReady =
-      liveStatus.phase === "ready" &&
-      liveStatus.calibration?.phase === "locked" &&
-      liveStatus.angle !== null &&
-      liveStatus.torsoAngle !== null;
-    if (!current || !liveReady || startPending.current || stateRef.current.phase !== "setup") return;
+    if (!current || !tracking || startPending.current || stateRef.current.phase !== "setup") return;
     startPending.current = true;
     setStarting(true);
     setSessionError("");
@@ -482,130 +409,17 @@ function Session() {
       setSessionId(id);
       startedAt.current ??= Date.now();
       camera.resetMovement();
-      setPrepPhase("idle");
       send({ type: "start" });
     } catch (error) {
-      if (mounted.current) {
-        setPrepPhase("idle");
-        autoStartTriggeredRef.current = false;
-        readySinceRef.current = null;
+      if (mounted.current)
         setSessionError(
           errorMessage(error, "Sesi belum dapat dimulai. Periksa koneksi lalu coba lagi."),
         );
-      }
     } finally {
       startPending.current = false;
       if (mounted.current) setStarting(false);
     }
   }
-  const startSetRef = useRef(startSet);
-  startSetRef.current = startSet;
-
-  function beginCalibration() {
-    if (camera.status.phase !== "ready" || starting || stateRef.current.phase === "exercise-done")
-      return;
-    unlockAudio();
-    setSessionError("");
-    readySinceRef.current = null;
-    autoStartTriggeredRef.current = false;
-    camera.cancelCalibration();
-    setPrepCountdown(CALIBRATE_COUNTDOWN_SECONDS);
-    setPrepPhase("calibrating-countdown");
-    if (soundOnRef.current) playCountdownTick(false);
-  }
-
-  function beginStartPrep() {
-    if (
-      !calibrated ||
-      camera.status.phase !== "ready" ||
-      starting ||
-      stateRef.current.phase !== "setup"
-    )
-      return;
-    unlockAudio();
-    setSessionError("");
-    readySinceRef.current = null;
-    autoStartTriggeredRef.current = false;
-    setPrepCountdown(START_COUNTDOWN_SECONDS);
-    setPrepPhase("start-countdown");
-    if (soundOnRef.current) playCountdownTick(false);
-  }
-
-  function cancelPrep(resetCalibration = false) {
-    const shouldResetCalibration =
-      resetCalibration ||
-      prepPhase === "calibrating-countdown" ||
-      prepPhase === "calibrating";
-    setPrepPhase("idle");
-    setPrepCountdown(CALIBRATE_COUNTDOWN_SECONDS);
-    readySinceRef.current = null;
-    autoStartTriggeredRef.current = false;
-    if (shouldResetCalibration) camera.cancelCalibration();
-  }
-
-  useEffect(() => {
-    if (prepPhase !== "calibrating-countdown" && prepPhase !== "start-countdown") return;
-    if (prepPhase === "start-countdown" && state.phase !== "setup") return;
-    const timer = window.setInterval(() => {
-      setPrepCountdown((prev) => {
-        const next = prev - 1;
-        if (next <= 0) {
-          setPrepPhase(prepPhase === "calibrating-countdown" ? "calibrating" : "checking");
-          return 0;
-        }
-        if (soundOnRef.current) playCountdownTick(next === 1);
-        return next;
-      });
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [prepPhase, state.phase]);
-
-  useEffect(() => {
-    if (prepPhase !== "calibrating") return;
-    camera.calibrate();
-  }, [prepPhase, camera]);
-
-  useEffect(() => {
-    if (prepPhase !== "calibrating" || camera.status.phase !== "ready") return;
-    if (camera.status.calibration?.phase === "locked") {
-      if (soundOnRef.current) playReadyStart();
-      setPrepPhase("idle");
-      return;
-    }
-    if (camera.status.calibration?.phase !== "failed") return;
-    const timer = window.setTimeout(() => {
-      camera.calibrate();
-    }, AUTO_CALIBRATION_RETRY_MS);
-    return () => clearTimeout(timer);
-  }, [prepPhase, camera.status.phase, camera.status.calibration?.phase, camera]);
-
-  useEffect(() => {
-    if (prepPhase !== "checking" || state.phase !== "setup") return;
-    const timer = window.setInterval(() => {
-      if (document.hidden || startPending.current || autoStartTriggeredRef.current) {
-        readySinceRef.current = null;
-        return;
-      }
-      const live = statusRef.current;
-      const readyNow =
-        live.phase === "ready" &&
-        live.calibration?.phase === "locked" &&
-        live.angle !== null &&
-        live.torsoAngle !== null;
-      if (!readyNow) {
-        readySinceRef.current = null;
-        return;
-      }
-      const now = performance.now();
-      readySinceRef.current ??= now;
-      if (now - readySinceRef.current >= PREP_STABLE_MS) {
-        autoStartTriggeredRef.current = true;
-        if (soundOnRef.current) playReadyStart();
-        void startSetRef.current();
-      }
-    }, 100);
-    return () => clearInterval(timer);
-  }, [prepPhase, state.phase]);
 
   if (!ready)
     return (
@@ -638,32 +452,9 @@ function Session() {
       100,
   );
   const side = camera.status.calibration?.side;
-  const sideLabel = side === "left" ? "kiri" : side === "right" ? "kanan" : "";
-  const readiness = evaluateReadiness({
-    calibrated,
-    side,
-    calibrationPhase: camera.status.calibration?.phase ?? null,
-    calibrationReason: camera.status.calibration?.reason,
-    angle: camera.status.angle,
-    torsoAngle: camera.status.torsoAngle,
-  });
   let feedback = camera.status.phase === "error" ? camera.status.error : camera.status.feedback;
-  if (camera.status.phase === "ready") {
-    if (prepPhase === "calibrating-countdown") {
-      feedback = `Mundur ke posisi menyamping untuk kalibrasi (${prepCountdown} dtk)…`;
-    } else if (prepPhase === "calibrating") {
-      feedback = readiness.hint;
-    } else if (state.phase === "setup") {
-      if (prepPhase === "start-countdown") {
-        feedback = `Mundur ke posisi push-up sisi ${sideLabel} (${prepCountdown} dtk)…`;
-      } else if (prepPhase === "checking") {
-        feedback = readiness.hint;
-      } else if (!calibrated) {
-        feedback = "Kalibrasi sisi terlebih dahulu. Tekan Kalibrasi sisi, lalu mundur menyamping.";
-      } else if (side) {
-        feedback = `Sisi ${sideLabel} terkunci. Tekan Mulai set kapan pun kamu siap.`;
-      }
-    }
+  if (state.phase === "setup" && tracking && side) {
+    feedback = `Lengan ${side === "left" ? "kiri" : "kanan"} siap. Tekan Mulai set.`;
   }
   if (
     state.phase === "work" &&
@@ -675,7 +466,6 @@ function Session() {
   if (starting) feedback = "Menyiapkan sesi…";
   if (state.phase === "exercise-done") feedback = "Target tercapai. Menyimpan hasil…";
   feedback = saveError || sessionError || feedback;
-  const mirrorClass = facingMode === "user" ? "-scale-x-100" : "";
   return (
     <div className="workout-session relative isolate h-dvh w-full overflow-hidden bg-black text-white">
       <div className="absolute inset-0">
@@ -685,12 +475,12 @@ function Session() {
           muted
           playsInline
           aria-label="Pratinjau kamera latihan"
-          className={`absolute inset-0 h-full w-full object-cover ${mirrorClass}`}
+          className="absolute inset-0 h-full w-full -scale-x-100 object-cover"
         />
         <canvas
           ref={canvas}
           aria-hidden="true"
-          className={`pointer-events-none absolute inset-0 h-full w-full ${mirrorClass}`}
+          className="pointer-events-none absolute inset-0 h-full w-full -scale-x-100"
         />
       </div>
       <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/60 via-transparent to-black/65" />
@@ -712,62 +502,16 @@ function Session() {
               Workout {state.index + 1} dari {items.length}
             </p>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
-            {supported && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setSoundOn((prev) => !prev)}
-                  aria-label={soundOn ? "Matikan suara panduan" : "Nyalakan suara panduan"}
-                  aria-pressed={soundOn}
-                  className="grid h-10 w-10 place-items-center rounded-full bg-black/40 backdrop-blur"
-                >
-                  {soundOn ? <Volume2 className="h-5 w-5" /> : <VolumeX className="h-5 w-5" />}
-                </button>
-                <button
-                  type="button"
-                  disabled={state.phase === "work" || starting}
-                  onClick={() => {
-                    cancelPrep(true);
-                    setFacingMode((prev) => (prev === "user" ? "environment" : "user"));
-                  }}
-                  aria-label="Ganti kamera depan atau belakang"
-                  className="grid h-10 w-10 place-items-center rounded-full bg-black/40 backdrop-blur disabled:opacity-45"
-                >
-                  <SwitchCamera className="h-5 w-5" />
-                </button>
-              </>
-            )}
-            <button
-              type="button"
-              onClick={handleAbandon}
-              aria-label="Akhiri sesi"
-              className="grid h-10 w-10 place-items-center rounded-full bg-black/40 backdrop-blur"
-            >
-              <X className="h-5 w-5" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={handleAbandon}
+            aria-label="Akhiri sesi"
+            className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-black/40 backdrop-blur"
+          >
+            <X className="h-5 w-5" />
+          </button>
         </div>
       </header>
-      {(prepPhase === "calibrating-countdown" ||
-        (state.phase === "setup" && prepPhase === "start-countdown")) &&
-      !resting ? (
-        <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center px-6 text-center">
-          <div className="rounded-3xl border border-white/20 bg-black/55 px-8 py-6 backdrop-blur-md">
-            <p className="text-xs font-semibold uppercase tracking-wider text-white/75">
-              {prepPhase === "calibrating-countdown" ? "Siap kalibrasi" : "Ambil posisi"}
-            </p>
-            <p className="mt-1 font-display text-7xl font-extrabold tabular-nums">
-              {prepCountdown}
-            </p>
-            <p className="mt-2 text-sm text-white/85">
-              {prepPhase === "calibrating-countdown"
-                ? "Mundur & hadapkan satu sisi tubuh ke kamera"
-                : `Mundur ke posisi push-up sisi ${sideLabel}`}
-            </p>
-          </div>
-        </div>
-      ) : null}
       {resting ? (
         <div className="absolute inset-0 z-10 grid place-items-center bg-black/75 px-5 text-center backdrop-blur-sm">
           <div>
@@ -862,30 +606,6 @@ function Session() {
                 >
                   {feedback}
                 </p>
-                {state.phase === "setup" && (calibrated || prepPhase === "checking") && (
-                  <div className="mt-2 flex flex-wrap gap-1.5 text-[11px] font-semibold">
-                    {[
-                      {
-                        label: sideLabel ? `Sisi ${sideLabel}` : "Kalibrasi sisi",
-                        ok: readiness.calibrated,
-                      },
-                      { label: "Lengan", ok: readiness.elbowReady },
-                      { label: "Torso & pinggul", ok: readiness.torsoReady },
-                    ].map((check) => (
-                      <span
-                        key={check.label}
-                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 ${
-                          check.ok
-                            ? "bg-emerald-500/25 text-emerald-200"
-                            : "bg-white/10 text-white/65"
-                        }`}
-                      >
-                        {check.ok ? <Check className="h-3 w-3" /> : <span>•</span>}
-                        {check.label}
-                      </span>
-                    ))}
-                  </div>
-                )}
                 {camera.status.calibration?.phase === "calibrating" && (
                   <progress
                     aria-label="Progres kalibrasi tangan"
@@ -919,63 +639,21 @@ function Session() {
                 disabled={
                   camera.status.phase !== "ready" || starting || state.phase === "exercise-done"
                 }
-                onClick={() => {
-                  if (prepPhase === "calibrating-countdown" || prepPhase === "calibrating") {
-                    cancelPrep(true);
-                  } else {
-                    beginCalibration();
-                  }
-                }}
-                className={`rounded-full border px-3 py-2.5 text-xs font-semibold disabled:opacity-45 ${
-                  !calibrated && prepPhase === "idle"
-                    ? "border-primary bg-primary/25 text-white"
-                    : "border-white/25 bg-black/50 text-white"
-                }`}
+                onClick={camera.calibrate}
+                className="rounded-full border border-white/25 bg-black/50 px-3 py-2.5 text-xs font-semibold disabled:opacity-45"
               >
-                {prepPhase === "calibrating-countdown"
-                  ? `Kalibrasi (${prepCountdown} dtk) · Batal`
-                  : prepPhase === "calibrating"
-                    ? "Mendeteksi sisi… · Batal"
-                    : calibrated
-                      ? "Kalibrasi ulang"
-                      : "Kalibrasi sisi"}
+                {calibrated ? "Kalibrasi ulang" : "Kalibrasi tangan"}
               </button>
             </div>
             {state.phase === "setup" && (
               <button
                 type="button"
-                disabled={
-                  camera.status.phase !== "ready" ||
-                  starting ||
-                  !calibrated ||
-                  prepPhase === "calibrating-countdown" ||
-                  prepPhase === "calibrating"
-                }
-                onClick={() => {
-                  if (prepPhase === "start-countdown" || prepPhase === "checking") {
-                    cancelPrep(false);
-                  } else {
-                    beginStartPrep();
-                  }
-                }}
-                className={`workout-start mt-3 flex w-full items-center justify-center gap-2 rounded-full py-3.5 text-sm font-semibold disabled:opacity-45 ${
-                  prepPhase === "start-countdown" || prepPhase === "checking"
-                    ? "border border-white/25 bg-white/15 text-white backdrop-blur"
-                    : "bg-primary text-primary-foreground"
-                }`}
+                disabled={!tracking || starting}
+                onClick={() => void startSet()}
+                className="workout-start mt-3 flex w-full items-center justify-center gap-2 rounded-full bg-primary py-3.5 text-sm font-semibold text-primary-foreground disabled:opacity-45"
               >
-                {starting
-                  ? "Menyiapkan sesi…"
-                  : prepPhase === "start-countdown"
-                    ? `Mundur ke posisi (${prepCountdown} dtk) · Batal`
-                    : prepPhase === "checking"
-                      ? "Mendeteksi lengan & torso… (batal)"
-                      : !calibrated
-                        ? "Kalibrasi sisi dulu"
-                        : sessionError
-                          ? "Coba mulai lagi"
-                          : "Mulai set"}
-                {prepPhase === "idle" && calibrated && <ChevronRight className="h-4 w-4" />}
+                {starting ? "Menyiapkan sesi…" : sessionError ? "Coba mulai lagi" : "Mulai set"}
+                <ChevronRight className="h-4 w-4" />
               </button>
             )}
             {state.phase === "exercise-done" && saveError && (

@@ -1,7 +1,6 @@
 export type Side = "left" | "right";
 export type Point = { x: number; y: number; visibility?: number };
 export const ARMS = { left: [11, 13, 15], right: [12, 14, 16] } as const;
-export const TORSO = { left: [11, 23], right: [12, 24] } as const;
 export const CALIBRATION = { durationMs: 1000, minFrames: 15, visibility: 0.5, margin: 0.1 };
 export function validPoint(p: Point | undefined): p is Point {
   return (
@@ -48,20 +47,6 @@ export function elbowAngle(
   if (!Number.isFinite(norm) || norm < 1e-10) return null;
   const cosine = (ax * bx + ay * by) / norm;
   return (Math.acos(Math.max(-1, Math.min(1, cosine))) * 180) / Math.PI;
-}
-export function torsoAngle(
-  points: Point[],
-  side: Side,
-  width: number,
-  height: number,
-): number | null {
-  if (!(width > 0 && height > 0 && Number.isFinite(width) && Number.isFinite(height))) return null;
-  const [s, h] = TORSO[side].map((id) => points[id]);
-  if (!validPoint(s) || !validPoint(h)) return null;
-  const dx = Math.abs(s.x - h.x) * width;
-  const dyUp = (h.y - s.y) * height;
-  if (!Number.isFinite(dx) || !Number.isFinite(dyUp) || dx <= 1e-6) return null;
-  return (Math.atan2(dyUp, dx) * 180) / Math.PI;
 }
 export type Selection = {
   phase: "calibrating" | "locked" | "failed";
