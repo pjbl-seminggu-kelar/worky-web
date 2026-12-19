@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { ArmSelector, elbowAngle, type Point } from "@/lib/pushup/pose";
+import { ArmSelector, elbowAngle, torsoAngle, type Point } from "@/lib/pushup/pose";
 import { StatefulRepCounter, type RepEvent } from "@/lib/pushup/streaming-fsm";
+import { StatefulRepCounterV2 } from "@/lib/pushup/streaming-fsm-v2";
+import { evaluateReadiness } from "@/lib/pushup/prep";
 import { BODY_CONNECTIONS, containRect, coverRect } from "@/lib/pushup/drawing";
 import { hipGeometry, StableHipGuidance } from "@/lib/pushup/guidance";
 import {
@@ -206,6 +208,66 @@ describe("pose geometry and calibration", () => {
     expect(stable.update(600, high).status).toBe("high");
     points[27]!.visibility = 0.1;
     expect(hipGeometry(points, "left", 1000, 1000).status).toBe("unavailable");
+  });
+  it("computes torsoAngle from same-side shoulder and hip and tracks v2 multi-feature reps", () => {
+    const points = landmarks();
+    points[11] = { x: 0.4, y: 0.3, visibility: 0.95 };
+    points[23] = { x: 0.7, y: 0.3, visibility: 0.95 };
+    expect(torsoAngle(points, "left", 1000, 1000)).toBeCloseTo(0, 6);
+
+    points[23]!.visibility = 0.2;
+    expect(torsoAngle(points, "left", 1000, 1000)).toBeNull();
+
+    const counter = new StatefulRepCounterV2();
+    const samples: [number, number, number][] = [
+      [0.0, 168, 12],
+      [0.1, 145, 11],
+      [0.2, 90, 8],
+      [0.3, 68, 5],
+      [0.4, 115, 7],
+      [0.5, 166, 11],
+    ];
+    const emitted = samples.flatMap(([t, elbow, torso]) => counter.update(t, elbow, torso));
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]).toMatchObject({
+      status: "completed",
+      top_angle: 168,
+      min_angle: 68,
+      rom: 100,
+      top_torso_angle: 12,
+      bottom_torso_angle: 5,
+      delta_torso_angle: 7,
+    });
+  });
+  it("validates all required v2 features before marking prep readiness complete", () => {
+    expect(
+      evaluateReadiness({
+        calibrated: false,
+        calibrationPhase: "calibrating",
+        angle: null,
+        torsoAngle: null,
+      }).allReady,
+    ).toBe(false);
+
+    const missingTorso = evaluateReadiness({
+      calibrated: true,
+      calibrationPhase: "locked",
+      angle: 165,
+      torsoAngle: null,
+    });
+    expect(missingTorso.elbowReady).toBe(true);
+    expect(missingTorso.torsoReady).toBe(false);
+    expect(missingTorso.allReady).toBe(false);
+
+    const ready = evaluateReadiness({
+      calibrated: true,
+      calibrationPhase: "locked",
+      angle: 165,
+      torsoAngle: 12,
+    });
+    expect(ready.elbowReady).toBe(true);
+    expect(ready.torsoReady).toBe(true);
+    expect(ready.allReady).toBe(true);
   });
 });
 
