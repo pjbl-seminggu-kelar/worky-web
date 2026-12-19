@@ -116,7 +116,7 @@ export function createPushupCamera(options: CameraOptions) {
       angle: null,
       torsoAngle: null,
       hip: { angle: null, offset: null, status: "unavailable" },
-      feedback: "Tekan Mulai set, lalu mundur ke posisi push-up menyamping.",
+      feedback: "Kalibrasi sisi terlebih dahulu. Tekan Kalibrasi sisi, lalu mundur menyamping.",
     });
   }
   async function loop() {
@@ -149,7 +149,8 @@ export function createPushupCamera(options: CameraOptions) {
           resetMovement();
           wasCounting = counting;
         }
-        let feedback = "Tekan Mulai set, lalu mundur ke posisi push-up menyamping.";
+        let feedback =
+          "Kalibrasi sisi terlebih dahulu. Tekan Kalibrasi sisi, lalu mundur menyamping.";
         tone = "#e2e8f0";
         if (selection?.phase === "failed") feedback = selection.reason;
         else if (selection?.phase === "calibrating")
@@ -323,7 +324,7 @@ export function createPushupCamera(options: CameraOptions) {
       lastFrame = performance.now();
       publish({
         phase: "ready",
-        feedback: "Tekan Mulai set, lalu mundur ke posisi push-up menyamping.",
+        feedback: "Kalibrasi sisi terlebih dahulu. Tekan Kalibrasi sisi, lalu mundur menyamping.",
       });
       watchdog = window.setInterval(() => {
         if (performance.now() - lastFrame > 750 || document.hidden) {
